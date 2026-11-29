@@ -1,3 +1,27 @@
+# =============================================================================
+# Sanad CI/CD Pipeline
+# =============================================================================
+# Flow:
+#   1. Pull Request / Push to `staging` or `main` runs `ci` and `db-migrations`
+#      in parallel (typecheck, lint, Vitest, Next.js build, local Supabase reset).
+#   2. Push to `staging` (after CI passes) -> `deploy-staging`:
+#      - Builds a staged Vercel deployment on `sanad-staging` (`--skip-domain`).
+#      - Pushes SQL migrations to the staging Supabase project.
+#      - Promotes the staged deployment to the live staging domain.
+#   3. Push to `main` (after CI passes + optional environment approval) ->
+#      `deploy-production`:
+#      - Builds a staged Vercel deployment on `sanad` (`--skip-domain`).
+#      - Pushes SQL migrations to the production Supabase project.
+#      - Promotes the staged deployment to the live production domain.
+#
+# Required GitHub Configuration:
+#   - Secrets: SUPABASE_ACCESS_TOKEN, STAGING_DB_PASSWORD / PROD_DB_PASSWORD,
+#     VERCEL_TOKEN
+#   - Environment Variables (`staging` & `production`):
+#     STAGING_PROJECT_REF / PROD_PROJECT_REF, VERCEL_ORG_ID, VERCEL_PROJECT_ID
+#     (pointing to `sanad-staging` in `staging` and `sanad` in `production`).
+# =============================================================================
+
 name: CI/CD Pipeline
 
 on:
@@ -25,7 +49,7 @@ jobs:
   # =========================================================================
   ci:
     uses: ./.github/workflows/ci.yml
-    
+
   # =========================================================================
   # 2. DATABASE CI JOB: Validate Migrations Locally
   # =========================================================================
@@ -53,6 +77,23 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      # Install pinned Vercel CLI
+      - name: Install Vercel CLI
+        run: npm install --global vercel@68.0.0
+
+      # 1. Build on Vercel with real staging env, without switching live domain yet
+      - name: Stage Vercel Deployment (Staging)
+        id: stage_deploy
+        run: |
+          DEPLOY_URL=$(vercel deploy --prod --skip-domain --yes)
+          echo "Staged deployment URL: $DEPLOY_URL"
+          echo "url=$DEPLOY_URL" >> "$GITHUB_OUTPUT"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+
+      # 2. Push DB migrations only after the Vercel build succeeds
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v3
         with:
@@ -72,37 +113,13 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.STAGING_DB_PASSWORD }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Build & Deploy Worker to Staging
-        run: |
-          npx opennextjs-cloudflare build
-          node scripts/patch-worker.mjs
-          npx wrangler deploy --env staging
+      # 3. Promote staged build to the live staging domain
+      - name: Promote Vercel Deployment (Staging)
+        run: vercel promote "${{ steps.stage_deploy.outputs.url }}" --yes
         env:
-          NEXT_PUBLIC_APP_ENV: ${{ vars.NEXT_PUBLIC_APP_ENV }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          # Placeholders for server-only SDK constructors evaluated during next build
-          SUPABASE_SERVICE_ROLE_KEY: "placeholder-ci-service-role-key"
-          SUPABASE_STORAGE_BUCKET: "sanad-file-storage"
-          WIDGET_SESSION_SECRET: "placeholder-session-secret-min-32-chars-long"
-          LLAMA_INDEX_API_KEY: "placeholder-llama-key"
-          GROQ_API_KEY: "placeholder-groq-key"
-          OPENROUTER_API_EMBEDDING_KEY: "placeholder-openrouter-key"
-          CLOUDFLARE_AI_API_TOKEN: "placeholder-cf-ai-token"
-          CF_EMBEDDING_MODEL: "@cf/baai/bge-m3"
-          LLM_API_KEY: "placeholder-llm-key"
-          LLM_BASE_URL: "https://backend.placeholder.com/v1"
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
 
   # =========================================================================
   # 4. CD JOB: Deploy Migrations to PRODUCTION
@@ -126,6 +143,23 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
+      # Install pinned Vercel CLI
+      - name: Install Vercel CLI
+        run: npm install --global vercel@68.0.0
+
+      # 1. Build on Vercel with real prod env, without switching live domain yet
+      - name: Stage Vercel Deployment (Production)
+        id: stage_deploy
+        run: |
+          DEPLOY_URL=$(vercel deploy --prod --skip-domain --yes)
+          echo "Staged deployment URL: $DEPLOY_URL"
+          echo "url=$DEPLOY_URL" >> "$GITHUB_OUTPUT"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+
+      # 2. Push DB migrations only after the Vercel build succeeds
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v3
         with:
@@ -145,34 +179,10 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Build & Deploy Worker to Production
-        run: |
-          npx opennextjs-cloudflare build
-          node scripts/patch-worker.mjs
-          npx wrangler deploy --env production
+      # 3. Promote staged build to the live production domain
+      - name: Promote Vercel Deployment (Production)
+        run: vercel promote "${{ steps.stage_deploy.outputs.url }}" --yes
         env:
-          NEXT_PUBLIC_APP_ENV: ${{ vars.NEXT_PUBLIC_APP_ENV }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          # Placeholders for server-only SDK constructors evaluated during next build
-          SUPABASE_SERVICE_ROLE_KEY: "placeholder-ci-service-role-key"
-          SUPABASE_STORAGE_BUCKET: "sanad-file-storage"
-          WIDGET_SESSION_SECRET: "placeholder-session-secret-min-32-chars-long"
-          LLAMA_INDEX_API_KEY: "placeholder-llama-key"
-          GROQ_API_KEY: "placeholder-groq-key"
-          OPENROUTER_API_EMBEDDING_KEY: "placeholder-openrouter-key"
-          CLOUDFLARE_AI_API_TOKEN: "placeholder-cf-ai-token"
-          CF_EMBEDDING_MODEL: "@cf/baai/bge-m3"
-          LLM_API_KEY: "placeholder-llm-key"
-          LLM_BASE_URL: "https://backend.placeholder.com/v1"
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}

@@ -1,8 +1,5 @@
 import { withSentryConfig } from "@sentry/nextjs/config";
 import type { NextConfig } from "next";
-import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
-
-initOpenNextCloudflareForDev()
 
 const nextConfig: NextConfig = {
   devIndicators: false,
