@@ -1,5 +1,7 @@
 import "server-only";
-import { groq, GROQ_MODEL } from "@/lib/ai/providers/groq";
+import { generateText } from "ai";
+import { sovereign } from "@/lib/ai/providers/sovereign";
+import { CHAT_MODEL } from "@/lib/ai/models";
 
 export async function generateSuggestions(chunk: string): Promise<string[]> {
   if (!chunk || !chunk.trim()) {
@@ -10,7 +12,7 @@ Analyze the provided document excerpt and generate 3 to 5 realistic questions th
 Rules:
 - Respond in the SAME LANGUAGE as the document (if the document is in Arabic, questions MUST be in natural Arabic; if English, in English).
 - Questions must be concise and sound like real customer inquiries.
-- Output MUST be a valid JSON object matching this schema:
+- Output ONLY a valid JSON object matching this schema (no markdown fences, no extra text):
 {
   "questions": ["Question 1", "Question 2", "Question 3"]
 }`;
@@ -21,25 +23,20 @@ ${chunk}
 Generate 3 to 5 suggested questions in valid JSON format.`;
 
   try {
-    const res = await groq.chat.completions.create({
-      model: GROQ_MODEL,
+    const { text, usage } = await generateText({
+      model: sovereign.chat(CHAT_MODEL),
       temperature: 0.3,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content: systemPrompt,
-        },
-        {
-          role: "user",
-          content: userPrompt,
-        }
-      ],
+      system: systemPrompt,
+      prompt: userPrompt,
     });
-    console.log(res.usage?.total_tokens)
-    const raw = res.choices[0]?.message?.content;
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
+    console.log(usage?.totalTokens);
+    const cleaned = text
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/, "")
+      .trim();
+    if (!cleaned) return [];
+    const parsed = JSON.parse(cleaned);
     return Array.isArray(parsed.questions) ? parsed.questions : [];
   } catch (err) {
     console.error("Failed to generate suggested questions", err);
